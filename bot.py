@@ -67,14 +67,13 @@ class StartupArchive:
     def clear(self, chat_id):
         self.pitches[chat_id] = []
 
-    def get_top(self, chat_id, limit=5):
-        pitches = self.pitches.get(chat_id, [])
+    def get_top(self, limit=5):
+        if len(self.pitches) == 0:
+            return []
+        sorted_list = bubble_sort_pitches(self.pitches)
+            
+        return sorted_list[:limit]
 
-        return sorted(
-            pitches,
-            key=lambda pitch: pitch.score,
-            reverse=True
-        )[:limit]
 
     def format_leaderboard(self, chat_id):
         top_list = self.get_top(chat_id)
@@ -96,7 +95,61 @@ class StartupArchive:
             )
 
         return "\n".join(lines)
+    
+    def format_stats(self):
+        total = len(self.pitches)
+        if total == 0:
+            return "Пока нет данных для статистики. Пришли первую идею стартапа!"
+        score_sum = 0
+        best_pitch = self.pitches[0]
+        worst_pitch = self.pitches[0]
+        invest_count = 0
 
+        for pitch in self.pitches:
+            score_sum += pitch.score
+            
+            if pitch.score > best_pitch.score:
+                best_pitch = pitch
+            
+            if pitch.score < worst_pitch.score:
+                worst_pitch = pitch
+
+            if "Инвестирую" in pitch.verdict:
+                invest_count += 1
+        
+        avg_score       = round((score_sum / total), 1)
+        invest_percents = round((invest_count / total) * 100)
+
+        return (
+            f"Статистика группы:\n\n",
+            f"Всего идей:{total}\n",
+            f"Получили Инвестирую!:{invest_count}({invest_percents}%)\n",
+            f"Лидер:{best_pitch.author} - {best_pitch.score}/100\n",
+            f"Самая рискованная:{worst_pitch.author} - {worst_pitch.score}/100"
+        )
+
+    def format_user_pitches(self, author_name):
+        my_list = []
+
+        for pitch in self.pitches:
+            if pitch.author == author_name:
+                my_list.append(pitch)
+
+        if len(my_list) == 0:
+            return f"У тебя пока нет оцененных идей, {author_name}. Отправь первый стартап!"
+
+        sorted_my = bubble_sort_pitches(my_list)
+        best_score = sorted_my[0].score
+        
+        lines = [
+            f"Мои стартапы: ({author_name})",
+            f"Всего идей: (len{sorted_my}): Личный рекорд: {best_score}/100\n"
+        ]
+        num = 1
+        for pitch in sorted_my:
+            lines.append(f"{num} - {pitch.score}/100 ({pitch.verdict}) - {pitch.idea}")
+            num+=1    
+        return "\n".join(lines)
 
 archive = StartupArchive()
 
@@ -233,7 +286,21 @@ def send_telegram_message(chat_id, message):
     except Exception:
         logger.exception("Ошибка отправки Telegram")
         return False
-
+    
+def bubble_sort_pitches(items):
+    sorted_list = items.copy()
+    n = len(sorted_list)
+    for i in range(n):
+        swapped  = False
+        for j in range(0, n - i - 1):
+            if sorted_list[j].score < sorted_list[j+1].score:
+                temp = sorted_list[j]
+                sorted_list[j] = sorted_list[j + 1]
+                sorted_list[j + 1 ] = temp
+                swapped = True
+        if not swapped:
+            break
+    return sorted_list
 
 # =========================
 # ГЛАВНАЯ СТРАНИЦА
