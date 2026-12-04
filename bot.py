@@ -11,15 +11,18 @@ GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 app = Flask(__name__)
 
-def log_speed(func):
-    def wrapper(*args):
-        start_time = time.time()
-        result = func(*args)
-        elapsed = round(time.time() - start_time, 2)
-        print(f"[ITStep LOG] {func.__name__} отработала за {elapsed} сек.")
-        return result
+user_modes = {}
 
-    return wrapper
+def get_role_prompt(mode):
+    if mode == "mentor":
+        return (
+            "Ты - добрый и поддерживающий IT-ментор"
+            "Хвали студента за смелость в решениях, мягко подсказывай улучшения и вдохнавляй на запуск"
+        )
+    return(
+        "Ты - строгий и харизматичный венчурный инвестор из Астаны(в стиле Shark Tank)"
+        "Оценивай идею с легким юмором, ищи слабые места в бизнес-модели, но давай честный совет."
+    )
 
 @app.route("/", methods=["GET"])
 def home():
@@ -56,20 +59,30 @@ def home():
 
 
 class StartupPitch:
-    def __init__(self, author, idea, score, verdict, comment):
+    def __init__(self, author, idea, score, verdict, comment, mode):
         self.author = author
         self.idea = idea
         self.score = score
         self.verdict = verdict
         self.comment = comment
+        self.mode = mode
+
     def format_card(self):
+
+        if self.mode == "shark":
+            mode_lable = "Режим Акулы"
+        else:
+            mode_lable = "Режим Ментор"
+
         return (
             f"СТАРТАП-ПИТЧ ОТ: {self.author}\n"
+            f"Стиль разбора: {mode_lable}\n"
             f"Идея: {self.idea}\n\n"
             f"Оценка инвестора: {self.score}/100\n"
             f"Вердикт: {self.verdict}\n"
             f"Разбор от инвестора: {self.comment}"
         )
+    
 
 class StartupArchive:
     def __init__(self):
@@ -156,14 +169,25 @@ class StartupArchive:
             num+=1    
         return "\n".join(lines)
 
+def log_speed(func):
+    def wrapper(*args):
+        start_time = time.time()
+        result = func(*args)
+        elapsed = round(time.time() - start_time, 2)
+        print(f"[ITStep LOG] {func.__name__} отработала за {elapsed} сек.")
+        return result
+
+    return wrapper
+
 @log_speed    
-def ask_gemini(idea_text):
+def ask_gemini(idea_text, mode="shark"):
         if not GEMINI_API_KEY:
             return 0, "Ошибка настройки", "Не задан GEMINI_API_KEY на сервере" 
         client = genai.Client(api_key=GEMINI_API_KEY)
+        role_text = get_role_prompt(mode)
+
         prompt = (
-            "Ты - харизматичный венчурный инвестор из Астаны (в стиле Shark Tank)."
-            "Студент предлагает тебе идею стартапа. Оцени его с легким юмором, но конструктивно. \n"
+            f"{role_text}\n",
             "Ответь СТРОГО  в таком формате из трех строк.\n"
             "SCORE: <целое число от 1 до 100> \n"
             "VERDICT: <одна из фраз: Инвестирую! /Подумаю!/ Мимо!> \n"
@@ -174,7 +198,7 @@ def ask_gemini(idea_text):
         try: 
             response = client.models.generate_content(
                 model=GEMINI_MODEL,
-                contents=prompt
+                contents=prompt,
             )
             raw_text = response.text or ""
         except Exception as error:
@@ -207,12 +231,23 @@ def ask_gemini(idea_text):
         
         return score,verdict,comment
 
-def send_telegram_message(chat_id, text):
+def send_telegram_message(chat_id, text, with_menu=True):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
         "chat_id":chat_id,
         "text":text
     }
+
+    if with_menu:
+        payload["reply_markup"] = {
+            "keyboard": [
+                [{"text" : "Топ-5"}, {"text" : "Статистика"}], 
+                [{"text" : "Мои идеи"}, {"text" : "Очистить"}], 
+                [{"text" : "Режим Акулы"}, {"text" : "Режим Ментора"}], 
+            ],
+            "resize_keyboard": True,
+        }
+
     try:
         response = requests.post(url, json=payload, timeout=10)
         response.raise_for_status()
@@ -270,15 +305,26 @@ def webhook():
             "3. Нажми /top, чтобы увитдеть рейтинг лучших идей!"
         )
         send_telegram_message(chat_id, "".join(help_text))
-    elif text == "/top":
+    elif text == "/top" or text == "Топ-5":
         board = archive.format_leaderboard()
         send_telegram_message(chat_id, board)
-    elif text == "/clear":
+    elif text == "/clear" or text == "Очистить":
         archive.clear() 
         send_telegram_message(chat_id, "Рейтинг старапов очищен! Можно начать новый раунд.")
+    elif text == "/stats" or text == "Статистика":
+        send_telegram_message(chat_id, archive.format_stats())
+    elif text == "/my" or text == "Мои идеи":
+        send_telegram_message(chat_id, archive.format_user_pitches())
+    elif text == "/shark" or text == "Режим Акулы":
+        user_modes[chat_id] = "shark"
+        send_telegram_message(chat_id, "Включен режим Акулы!")
+    elif text == "/mentor" or text == "Режим Ментора":
+        user_modes[chat_id] = "mentor"
+        send_telegram_message(chat_id, "Включен режим Ментора!")
     else:
+        current_mode = user_modes.get(chat_id, "shark")
         score,verdict,comment = ask_gemini(text)
-        new_pitch = StartupPitch(user_name, text, score, verdict, comment)
+        new_pitch = StartupPitch(user_name, text, score, verdict, comment, current_mode)
         archive.add_pitch(new_pitch)
         send_telegram_message(chat_id, new_pitch.format_card())
     return "ok", 200
